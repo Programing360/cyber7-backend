@@ -10,6 +10,7 @@ import {
   getCampaignRecipients,
   getCampaigns,
   pauseCampaign,
+  publishCampaign,
   resumeCampaign,
   scheduleCampaign,
   updateDraftCampaign,
@@ -211,11 +212,31 @@ export async function scheduleCampaignController(
 
     res.status(200).json({
       success: true,
-      message: `Campaign scheduled successfully. ${CAMPAIGN_EXECUTION_NOTICE}`,
-      data: {
-        ...result,
-        executionNotice: CAMPAIGN_EXECUTION_NOTICE,
-      },
+      message: "Campaign scheduled successfully",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function publishCampaignController(
+  req: WorkspaceRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const result = await publishCampaign({
+      workspaceId: getWorkspaceId(req),
+      campaignId: getCampaignId(req),
+    });
+
+    res.status(200).json({
+      success: true,
+      message: result.dispatchedImmediately
+        ? "Campaign published and dispatched successfully"
+        : "Campaign published and queued for background dispatch",
+      data: result,
     });
   } catch (error) {
     next(error);

@@ -11,6 +11,7 @@ import {
   listCampaignRecipientsController,
   listCampaignsController,
   pauseCampaignController,
+  publishCampaignController,
   resumeCampaignController,
   scheduleCampaignController,
   updateCampaignController,
@@ -72,6 +73,14 @@ campaignRoutes.post(
   requireWorkspaceMembership,
   requireRole("OWNER", "ADMIN"),
   scheduleCampaignController,
+);
+
+campaignRoutes.post(
+  "/:workspaceId/:campaignId/publish",
+  authenticate,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN"),
+  publishCampaignController,
 );
 
 campaignRoutes.post(

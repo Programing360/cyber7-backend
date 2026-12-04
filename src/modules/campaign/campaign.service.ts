@@ -599,6 +599,209 @@ export async function scheduleCampaign({
   };
 }
 
+export async function runCampaignDispatch(
+  workspaceId: string,
+  campaignId: string,
+): Promise<{
+  campaign: ReturnType<typeof serializeCampaign>;
+  dispatchedRecipients: number;
+  failedRecipients: number;
+  skippedRecipients: number;
+}> {
+  const workspaceObjectId = requireObjectId(
+    workspaceId,
+    "A valid workspace ID is required",
+  );
+  const campaignObjectId = requireObjectId(
+    campaignId,
+    "A valid campaign ID is required",
+  );
+
+  let dispatchedRecipients = 0;
+  let failedRecipients = 0;
+  let skippedRecipients = 0;
+
+  while (true) {
+    const activeCampaign = await Campaign.findOne({
+      _id: campaignObjectId,
+      workspaceId: workspaceObjectId,
+    }).select("status");
+
+    if (!activeCampaign || activeCampaign.status !== "PROCESSING") {
+      break;
+    }
+
+    const pendingRecipients = await CampaignRecipient.find({
+      workspaceId: workspaceObjectId,
+      campaignId: campaignObjectId,
+      status: "PENDING",
+    }).limit(25);
+
+    if (pendingRecipients.length === 0) {
+      break;
+    }
+
+    for (const recipient of pendingRecipients) {
+      try {
+        const dispatchResult = await dispatchCampaignRecipient({
+          workspaceId,
+          campaignId,
+          recipientId: recipient._id.toString(),
+        });
+
+        if (dispatchResult.success) {
+          dispatchedRecipients += 1;
+        } else if (dispatchResult.skipped) {
+          skippedRecipients += 1;
+        }
+      } catch {
+        failedRecipients += 1;
+      }
+    }
+  }
+
+  const remainingPending = await CampaignRecipient.countDocuments({
+    workspaceId: workspaceObjectId,
+    campaignId: campaignObjectId,
+    status: { $in: ["PENDING", "PROCESSING"] },
+  });
+
+  if (remainingPending === 0) {
+    await Campaign.findOneAndUpdate(
+      {
+        _id: campaignObjectId,
+        workspaceId: workspaceObjectId,
+        status: "PROCESSING",
+      },
+      {
+        $set: {
+          status: "COMPLETED",
+          completedAt: new Date(),
+        },
+      },
+    );
+  }
+
+  const updatedCampaign = await findCampaignOrThrow(
+    workspaceObjectId,
+    campaignObjectId,
+  );
+
+  return {
+    campaign: serializeCampaign(updatedCampaign),
+    dispatchedRecipients,
+    failedRecipients,
+    skippedRecipients,
+  };
+}
+
+export async function publishCampaign({
+  workspaceId,
+  campaignId,
+}: CampaignIdParams): Promise<{
+  campaign: ReturnType<typeof serializeCampaign>;
+  audienceSummary: CampaignAudienceSummary;
+  dispatchedImmediately: boolean;
+}> {
+  const workspaceObjectId = requireObjectId(
+    workspaceId,
+    "A valid workspace ID is required",
+  );
+  const campaignObjectId = requireObjectId(
+    campaignId,
+    "A valid campaign ID is required",
+  );
+
+  const existing = await findCampaignOrThrow(
+    workspaceObjectId,
+    campaignObjectId,
+  );
+
+  if (existing.status !== "DRAFT" && existing.status !== "SCHEDULED") {
+    throw new AppError(
+      "Only draft or scheduled campaigns can be published",
+      409,
+    );
+  }
+
+  await validateCampaignReferences(
+    workspaceObjectId,
+    existing.whatsappAccountId.toString(),
+    existing.templateId.toString(),
+    { requireConnected: true, requireApproved: true },
+  );
+
+  const resolution = await resolveCampaignAudience({
+    workspaceId,
+    mode: existing.audience.mode,
+    contactIds: existing.audience.contactIds.map((contactId) =>
+      contactId.toString(),
+    ),
+  });
+
+  if (resolution.recipients.length === 0) {
+    throw new AppError(
+      "No eligible recipients found for this campaign audience",
+      400,
+    );
+  }
+
+  const now = new Date();
+  const campaign = await Campaign.findOneAndUpdate(
+    {
+      _id: campaignObjectId,
+      workspaceId: workspaceObjectId,
+      status: { $in: ["DRAFT", "SCHEDULED"] },
+    },
+    {
+      $set: {
+        status: "PROCESSING",
+        startedAt: existing.startedAt ?? now,
+        scheduledAt: existing.scheduledAt ?? now,
+        totalRecipients: resolution.recipients.length,
+      },
+    },
+    { returnDocument: "after", runValidators: true },
+  );
+
+  if (!campaign) {
+    throw new AppError(
+      "Only draft or scheduled campaigns can be published",
+      409,
+    );
+  }
+
+  await replaceCampaignRecipients(
+    workspaceObjectId,
+    campaignObjectId,
+    resolution.recipients,
+  );
+
+  if (resolution.recipients.length <= 25) {
+    const dispatchResult = await runCampaignDispatch(workspaceId, campaignId);
+    return {
+      campaign: dispatchResult.campaign,
+      audienceSummary: resolution.summary,
+      dispatchedImmediately: true,
+    };
+  }
+
+  setImmediate(() => {
+    runCampaignDispatch(workspaceId, campaignId).catch((err) => {
+      console.error(
+        `[Campaign Publish] Background dispatch failed for ${campaignId}:`,
+        err,
+      );
+    });
+  });
+
+  return {
+    campaign: serializeCampaign(campaign),
+    audienceSummary: resolution.summary,
+    dispatchedImmediately: false,
+  };
+}
+
 export async function cancelCampaign({
   workspaceId,
   campaignId,
