@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import crypto from "crypto";
 
 import { authenticate } from "../../middlewares/authenticate.js";
+import { requireActiveSubscription } from "../../middlewares/require-active-subscription.js";
 import { requireWorkspaceMembership } from "../../middlewares/require-workspace-membership.js";
 import { requireRole } from "../../middlewares/require-role.js";
 
@@ -18,7 +19,11 @@ const callingRoutes = Router();
 
 // ── Authenticated workspace call routes ─────────────────────────────────────
 
-callingRoutes.use("/workspaces/:workspaceId/calls", authenticate);
+callingRoutes.use(
+  "/workspaces/:workspaceId/calls",
+  authenticate,
+  requireActiveSubscription,
+);
 
 callingRoutes.get(
   "/workspaces/:workspaceId/calls",

@@ -110,6 +110,24 @@ export const updateContactSchema = z
 
 export type UpdateContactInput = z.infer<typeof updateContactSchema>;
 
+export const reportContactSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+  blockContact: z.boolean().optional().default(true),
+});
+
+export type ReportContactInput = z.infer<typeof reportContactSchema>;
+
+export const bulkDeleteMessagesSchema = z.object({
+  messageIds: z
+    .array(
+      z.string().regex(/^[0-9a-fA-F]{24}$/, { message: "Invalid message ID" }),
+    )
+    .min(1, "At least one message ID is required")
+    .max(100, "Cannot delete more than 100 messages at once"),
+});
+
+export type BulkDeleteMessagesInput = z.infer<typeof bulkDeleteMessagesSchema>;
+
 const CONVERSATION_STATUSES = ["OPEN", "CLOSED", "PENDING"] as const;
 
 export const updateConversationStatusSchema = z.object({

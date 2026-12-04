@@ -288,6 +288,64 @@ export async function deleteWorkspaceContact({
   return { message: "Contact deleted successfully" };
 }
 
+export async function reportWorkspaceContact({
+  workspaceId,
+  contactId,
+  reportedBy,
+  reason,
+  blockContact = true,
+}: {
+  workspaceId: string;
+  contactId: string;
+  reportedBy?: string;
+  reason?: string;
+  blockContact?: boolean;
+}) {
+  if (!Types.ObjectId.isValid(workspaceId)) {
+    throw new AppError("A valid workspace ID is required", 400);
+  }
+  if (!Types.ObjectId.isValid(contactId)) {
+    throw new AppError("Contact not found", 404);
+  }
+
+  const now = new Date();
+  const setFields: Record<string, unknown> = {
+    isReported: true,
+    reportedAt: now,
+  };
+
+  if (reportedBy && Types.ObjectId.isValid(reportedBy)) {
+    setFields.reportedBy = new Types.ObjectId(reportedBy);
+  }
+
+  const trimmedReason = reason?.trim();
+  if (trimmedReason) {
+    setFields.reportedReason = trimmedReason;
+  }
+
+  if (blockContact) {
+    setFields.isBlocked = true;
+    setFields.isOptedOut = true;
+    setFields.optOutTimestamp = now;
+    setFields.optOutSource = "USER_ACTION";
+  }
+
+  const contact = await WhatsAppContact.findOneAndUpdate(
+    {
+      _id: new Types.ObjectId(contactId),
+      workspaceId: new Types.ObjectId(workspaceId),
+    },
+    { $set: setFields },
+    { returnDocument: "after", runValidators: true },
+  );
+
+  if (!contact) {
+    throw new AppError("Contact not found", 404);
+  }
+
+  return contact;
+}
+
 // ─── Conversations Service ───────────────────────────────────────────────────
 
 interface ListConversationsParams {
@@ -599,6 +657,133 @@ export async function deleteWorkspaceConversation({
   });
 
   return { message: "Conversation deleted successfully" };
+}
+
+export async function clearWorkspaceConversationMessages({
+  workspaceId,
+  conversationId,
+}: {
+  workspaceId: string;
+  conversationId: string;
+}) {
+  if (
+    !Types.ObjectId.isValid(workspaceId) ||
+    !Types.ObjectId.isValid(conversationId)
+  ) {
+    throw new AppError("Invalid workspace or conversation ID", 400);
+  }
+
+  const workspaceObjectId = new Types.ObjectId(workspaceId);
+  const conversationObjectId = new Types.ObjectId(conversationId);
+
+  const conversation = await WhatsAppConversation.findOne({
+    _id: conversationObjectId,
+    workspaceId: workspaceObjectId,
+  });
+
+  if (!conversation) {
+    throw new AppError("Conversation not found", 404);
+  }
+
+  const result = await WhatsAppMessage.deleteMany({
+    conversationId: { $in: [conversationObjectId, conversationId] },
+    workspaceId: { $in: [workspaceObjectId, workspaceId] },
+  });
+
+  await WhatsAppConversation.updateOne(
+    { _id: conversationObjectId, workspaceId: workspaceObjectId },
+    {
+      $unset: {
+        lastMessageAt: "",
+        lastMessage: "",
+      },
+      $set: {
+        unreadCount: 0,
+      },
+    },
+  );
+
+  return {
+    deletedCount: result.deletedCount ?? 0,
+    message: "Chat cleared successfully",
+  };
+}
+
+export async function deleteWorkspaceConversationMessages({
+  workspaceId,
+  conversationId,
+  messageIds,
+}: {
+  workspaceId: string;
+  conversationId: string;
+  messageIds: string[];
+}) {
+  if (
+    !Types.ObjectId.isValid(workspaceId) ||
+    !Types.ObjectId.isValid(conversationId)
+  ) {
+    throw new AppError("Invalid workspace or conversation ID", 400);
+  }
+
+  const workspaceObjectId = new Types.ObjectId(workspaceId);
+  const conversationObjectId = new Types.ObjectId(conversationId);
+
+  const conversation = await WhatsAppConversation.findOne({
+    _id: conversationObjectId,
+    workspaceId: workspaceObjectId,
+  });
+
+  if (!conversation) {
+    throw new AppError("Conversation not found", 404);
+  }
+
+  const validMessageObjectIds = messageIds
+    .filter((id) => Types.ObjectId.isValid(id))
+    .map((id) => new Types.ObjectId(id));
+
+  if (validMessageObjectIds.length === 0) {
+    throw new AppError("No valid message IDs provided", 400);
+  }
+
+  const deleteResult = await WhatsAppMessage.deleteMany({
+    _id: { $in: validMessageObjectIds },
+    conversationId: { $in: [conversationObjectId, conversationId] },
+    workspaceId: { $in: [workspaceObjectId, workspaceId] },
+  });
+
+  const latestRemaining = await WhatsAppMessage.findOne({
+    conversationId: { $in: [conversationObjectId, conversationId] },
+    workspaceId: { $in: [workspaceObjectId, workspaceId] },
+  })
+    .sort({ timestamp: -1, createdAt: -1 })
+    .select("_id text type direction status timestamp templateName mediaMimeType createdAt")
+    .lean();
+
+  if (latestRemaining) {
+    await WhatsAppConversation.updateOne(
+      { _id: conversationObjectId, workspaceId: workspaceObjectId },
+      {
+        $set: {
+          lastMessageAt: latestRemaining.timestamp || latestRemaining.createdAt,
+        },
+      },
+    );
+  } else {
+    await WhatsAppConversation.updateOne(
+      { _id: conversationObjectId, workspaceId: workspaceObjectId },
+      {
+        $unset: {
+          lastMessageAt: "",
+          lastMessage: "",
+        },
+      },
+    );
+  }
+
+  return {
+    deletedCount: deleteResult.deletedCount ?? 0,
+    lastMessage: latestRemaining || null,
+  };
 }
 
 // ─── Messages History Service ────────────────────────────────────────────────

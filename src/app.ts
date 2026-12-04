@@ -169,7 +169,7 @@ app.use("/api/settings", settingRouter);
 // 3. Other APIs (Trial expiry guard applied on active feature routes)
 // ========================================================
 app.use("/api", internalCronRouter);
-app.use("/api", authenticate, requireActiveSubscription, callingRoutes);
+app.use("/api", callingRoutes);
 
 // Workspace and billing (kept accessible so expired trial users can upgrade).
 app.use("/api/workspaces", workspaceRouter);

@@ -7,11 +7,14 @@ import {
   createOrUpsertWorkspaceContact,
   updateWorkspaceContact,
   deleteWorkspaceContact,
+  reportWorkspaceContact,
   listWorkspaceConversations,
   getWorkspaceConversationById,
   updateWorkspaceConversationStatus,
   updateWorkspaceConversation,
   deleteWorkspaceConversation,
+  clearWorkspaceConversationMessages,
+  deleteWorkspaceConversationMessages,
   listWorkspaceConversationMessages,
   createOrGetWorkspaceConversation,
   markWorkspaceConversationAsRead,
@@ -19,6 +22,8 @@ import {
 import {
   createContactSchema,
   updateContactSchema,
+  reportContactSchema,
+  bulkDeleteMessagesSchema,
   updateConversationStatusSchema,
   updateConversationSchema,
   createConversationSchema,
@@ -214,6 +219,44 @@ export async function deleteContactController(
   }
 }
 
+/**
+ * POST /:workspaceId/contacts/:contactId/report
+ */
+export async function reportContactController(
+  req: WorkspaceRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const workspaceId = (req.workspace?.id ?? req.params.workspaceId) as string;
+    const contactId = req.params.contactId as string;
+
+    const parsed = reportContactSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message ?? "Invalid report payload",
+        400,
+      );
+    }
+
+    const contact = await reportWorkspaceContact({
+      workspaceId,
+      contactId,
+      reportedBy: req.user?.id,
+      reason: parsed.data.reason,
+      blockContact: parsed.data.blockContact,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Contact reported successfully",
+      data: contact,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 // ─── Conversations Controllers ───────────────────────────────────────────────
 
 /**
@@ -371,6 +414,72 @@ export async function deleteConversationController(
     res.status(200).json({
       success: true,
       message: result.message,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * DELETE /:workspaceId/conversations/:conversationId/messages
+ * Clears all messages inside a conversation without deleting the conversation or contact.
+ */
+export async function clearConversationMessagesController(
+  req: WorkspaceRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const workspaceId = (req.workspace?.id ?? req.params.workspaceId) as string;
+    const conversationId = req.params.conversationId as string;
+
+    const result = await clearWorkspaceConversationMessages({
+      workspaceId,
+      conversationId,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: result.message,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /:workspaceId/conversations/:conversationId/messages/bulk-delete
+ * DELETE /:workspaceId/conversations/:conversationId/messages/bulk
+ * Deletes selected messages in a conversation.
+ */
+export async function deleteConversationMessagesController(
+  req: WorkspaceRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const workspaceId = (req.workspace?.id ?? req.params.workspaceId) as string;
+    const conversationId = req.params.conversationId as string;
+
+    const parsed = bulkDeleteMessagesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message ?? "Invalid message selection payload",
+        400,
+      );
+    }
+
+    const result = await deleteWorkspaceConversationMessages({
+      workspaceId,
+      conversationId,
+      messageIds: parsed.data.messageIds,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Selected messages deleted successfully",
+      data: result,
     });
   } catch (error) {
     next(error);

@@ -13,6 +13,10 @@ export interface IWhatsAppContact extends Document {
 
   isOptedOut: boolean;
   isBlocked?: boolean;
+  isReported?: boolean;
+  reportedReason?: string;
+  reportedAt?: Date;
+  reportedBy?: mongoose.Types.ObjectId;
   optOutTimestamp?: Date;
   optOutSource?: "STOP_MESSAGE" | "USER_ACTION" | "API";
 
@@ -73,6 +77,27 @@ const whatsappContactSchema = new Schema<IWhatsAppContact>(
       type: Boolean,
       default: false,
       index: true,
+    },
+
+    isReported: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+
+    reportedReason: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+    },
+
+    reportedAt: {
+      type: Date,
+    },
+
+    reportedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
     },
 
     optOutTimestamp: {

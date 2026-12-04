@@ -20,11 +20,14 @@ import {
   createContactController,
   updateContactController,
   deleteContactController,
+  reportContactController,
   listConversationsController,
   getConversationByIdController,
   updateConversationStatusController,
   updateConversationController,
   deleteConversationController,
+  clearConversationMessagesController,
+  deleteConversationMessagesController,
   listConversationMessagesController,
   createConversationController,
   markConversationAsReadController,
@@ -174,6 +177,14 @@ whatsappRoutes.delete(
   deleteContactController,
 );
 
+whatsappRoutes.post(
+  "/:workspaceId/contacts/:contactId/report",
+  authenticate,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN", "AGENT"),
+  reportContactController,
+);
+
 // Conversations Routes
 whatsappRoutes.get(
   "/:workspaceId/conversations",
@@ -230,6 +241,32 @@ whatsappRoutes.get(
   requireWorkspaceMembership,
   requireRole("OWNER", "ADMIN", "AGENT"),
   listConversationMessagesController,
+);
+
+// Clear All Messages in Conversation
+whatsappRoutes.delete(
+  "/:workspaceId/conversations/:conversationId/messages",
+  authenticate,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN", "AGENT"),
+  clearConversationMessagesController,
+);
+
+// Bulk Delete Selected Messages in Conversation
+whatsappRoutes.post(
+  "/:workspaceId/conversations/:conversationId/messages/bulk-delete",
+  authenticate,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN", "AGENT"),
+  deleteConversationMessagesController,
+);
+
+whatsappRoutes.delete(
+  "/:workspaceId/conversations/:conversationId/messages/bulk",
+  authenticate,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN", "AGENT"),
+  deleteConversationMessagesController,
 );
 
 // Mark Conversation As Read Route (Read Receipts / Double Blue Ticks)
