@@ -30,6 +30,7 @@ import WhatsAppAccount from "../src/modules/whatsapp/whatsapp.model.js";
 import WhatsAppTemplate from "../src/modules/whatsapp/template.model.js";
 import WhatsAppContact from "../src/modules/whatsapp/contact.model.js";
 import WhatsAppMessage from "../src/modules/whatsapp/message.model.js";
+import WhatsAppConversation from "../src/modules/whatsapp/conversation.model.js";
 import {
   dispatchCampaignRecipient,
   updateCampaignRecipientStatusFromWebhook,
@@ -196,6 +197,149 @@ describe("Campaign & Webhook Status Sync Pipeline Integration Suite", () => {
         Campaign.findByIdAndUpdate = origCampaignFindByIdAndUpdate;
         WhatsAppAccount.findOne = origAccountFindOne;
         WhatsAppTemplate.findOne = origTemplateFindOne;
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    it("should also persist dispatched campaign template message to WhatsAppConversation and WhatsAppMessage for Inbox visibility", async () => {
+      const conversationId = new mongoose.Types.ObjectId();
+      const creatorId = new mongoose.Types.ObjectId();
+
+      const mockCampaign = {
+        _id: campaignId,
+        workspaceId,
+        whatsappAccountId: accountId,
+        templateId,
+        createdBy: creatorId,
+        status: "PROCESSING",
+        sentCount: 0,
+        deliveredCount: 0,
+        readCount: 0,
+        failedCount: 0,
+      };
+
+      const mockRecipient = {
+        _id: recipientId,
+        workspaceId,
+        campaignId,
+        contactId,
+        phoneNumber: testPhone,
+        status: "PROCESSING",
+        providerMessageId: undefined as string | undefined,
+        sentAt: undefined as Date | undefined,
+        errorCode: undefined,
+        errorMessage: undefined,
+        save: async function () {
+          return this;
+        },
+      };
+
+      const mockContact = {
+        _id: contactId,
+        workspaceId,
+        isOptedOut: false,
+        waId: testPhone,
+      };
+
+      const mockAccount = {
+        _id: accountId,
+        workspaceId,
+        phoneNumberId: "phone_num_id_123",
+        status: "CONNECTED",
+        accessTokenEncrypted: encrypt("EAABtest_token_meta_12345"),
+        select: function () {
+          return this;
+        },
+      };
+
+      const mockTemplate = {
+        _id: templateId,
+        workspaceId,
+        name: "hello_world",
+        language: "en_US",
+        status: "APPROVED",
+        header: { format: "TEXT", text: "Hello World" },
+        body: "Welcome and congratulations!!",
+        footer: "WhatsApp Business Platform sample message",
+      };
+
+      const mockConversation = {
+        _id: conversationId,
+        workspaceId,
+        whatsappAccountId: accountId,
+        contactId,
+        status: "OPEN",
+        lastMessageAt: new Date(),
+        save: async function () {
+          return this;
+        },
+      };
+
+      let createdMessageDoc: any = null;
+
+      const origRecipientFindOneAndUpdate = CampaignRecipient.findOneAndUpdate;
+      const origContactFindOne = WhatsAppContact.findOne;
+      const origCampaignFindOne = Campaign.findOne;
+      const origCampaignFindByIdAndUpdate = Campaign.findByIdAndUpdate;
+      const origAccountFindOne = WhatsAppAccount.findOne;
+      const origTemplateFindOne = WhatsAppTemplate.findOne;
+      const origConvFindOne = WhatsAppConversation.findOne;
+      const origMessageCreate = WhatsAppMessage.create;
+      const origFetch = globalThis.fetch;
+
+      try {
+        (CampaignRecipient as any).findOneAndUpdate = async () => mockRecipient;
+        (WhatsAppContact as any).findOne = async () => mockContact;
+        (Campaign as any).findOne = async () => mockCampaign;
+        (WhatsAppAccount as any).findOne = () => ({
+          select: () => mockAccount,
+          ...mockAccount,
+        });
+        (WhatsAppTemplate as any).findOne = async () => mockTemplate;
+        (Campaign as any).findByIdAndUpdate = async () => mockCampaign;
+        (WhatsAppConversation as any).findOne = async () => mockConversation;
+        (WhatsAppMessage as any).create = async (doc: any) => {
+          createdMessageDoc = {
+            ...doc,
+            _id: new mongoose.Types.ObjectId(),
+          };
+          return createdMessageDoc;
+        };
+
+        globalThis.fetch = async () =>
+          new Response(
+            JSON.stringify({
+              messaging_product: "whatsapp",
+              contacts: [{ input: testPhone, wa_id: testPhone.replace(/\D/g, "") }],
+              messages: [{ id: expectedWamid }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+
+        const result = await dispatchCampaignRecipient({
+          workspaceId: workspaceId.toString(),
+          campaignId: campaignId.toString(),
+          recipientId: recipientId.toString(),
+        });
+
+        assert.ok(result.success);
+        assert.ok(createdMessageDoc, "WhatsAppMessage should be created for Inbox");
+        assert.strictEqual(createdMessageDoc.conversationId.toString(), conversationId.toString());
+        assert.strictEqual(createdMessageDoc.waMessageId, expectedWamid);
+        assert.strictEqual(createdMessageDoc.direction, "OUTBOUND");
+        assert.strictEqual(createdMessageDoc.type, "TEMPLATE");
+        assert.strictEqual(createdMessageDoc.status, "SENT");
+        assert.ok(createdMessageDoc.text.includes("Hello World"));
+        assert.ok(createdMessageDoc.text.includes("Welcome and congratulations!!"));
+      } finally {
+        CampaignRecipient.findOneAndUpdate = origRecipientFindOneAndUpdate;
+        WhatsAppContact.findOne = origContactFindOne;
+        Campaign.findOne = origCampaignFindOne;
+        Campaign.findByIdAndUpdate = origCampaignFindByIdAndUpdate;
+        WhatsAppAccount.findOne = origAccountFindOne;
+        WhatsAppTemplate.findOne = origTemplateFindOne;
+        WhatsAppConversation.findOne = origConvFindOne;
+        WhatsAppMessage.create = origMessageCreate;
         globalThis.fetch = origFetch;
       }
     });

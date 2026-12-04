@@ -16,6 +16,7 @@ import {
   submitBankTransferSchema,
 } from "./billing.validation.js";
 import { invoiceService } from "./invoice.service.js";
+import { streamWorkspaceInvoicePdf } from "./invoice-pdf.service.js";
 import { subscriptionLifecycleService } from "./subscription-lifecycle.service.js";
 
 /**
@@ -270,6 +271,33 @@ export const getInvoiceController = async (
       data: { invoice },
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/workspaces/:workspaceId/billing/invoices/:invoiceId/pdf
+ * Streams a real PDF invoice/receipt for a workspace invoice ID or invoiceNumber.
+ */
+export const downloadWorkspaceInvoicePdfController = async (
+  req: WorkspaceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const workspaceId = req.workspace!.id;
+    const userId = req.user!.id;
+    const invoiceId = getRouteParam(req, "invoiceId");
+
+    if (!invoiceId) {
+      throw new AppError("Invoice identifier is required", 400);
+    }
+
+    await streamWorkspaceInvoicePdf(workspaceId, invoiceId, userId, res);
+  } catch (error) {
+    if (res.headersSent) {
+      return next(error);
+    }
     next(error);
   }
 };

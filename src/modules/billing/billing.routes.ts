@@ -9,6 +9,7 @@ import {
 } from "../../middlewares/authenticate-admin-session.js";
 import {
   approveBankTransferAdminController,
+  downloadWorkspaceInvoicePdfController,
   getBillingOverviewController,
   getInvoiceController,
   getMyServicesController,
@@ -41,6 +42,13 @@ workspaceBillingRouter.get(
   "/my-services",
   requireRole("OWNER", "ADMIN", "AGENT"),
   getMyServicesController,
+);
+
+// Invoice PDF download: Accessible to workspace members (used by My Services & Billing)
+workspaceBillingRouter.get(
+  "/invoices/:invoiceId/pdf",
+  requireRole("OWNER", "ADMIN", "AGENT"),
+  downloadWorkspaceInvoicePdfController,
 );
 
 // All other billing and financial mutation routes strictly require OWNER or ADMIN

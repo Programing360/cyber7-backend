@@ -34,6 +34,8 @@ import {
   listTemplatesController,
   getTemplateByIdController,
   syncTemplatesController,
+  createTemplateController,
+  deleteTemplateController,
 } from "./template.controller.js";
 
 import { authenticate } from "../../middlewares/authenticate.js";
@@ -289,6 +291,14 @@ whatsappRoutes.get(
 );
 
 whatsappRoutes.post(
+  "/:workspaceId/templates",
+  authenticate,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN"),
+  createTemplateController,
+);
+
+whatsappRoutes.post(
   "/:workspaceId/templates/sync",
   authenticate,
   requireWorkspaceMembership,
@@ -302,6 +312,14 @@ whatsappRoutes.get(
   requireWorkspaceMembership,
   requireRole("OWNER", "ADMIN", "AGENT"),
   getTemplateByIdController,
+);
+
+whatsappRoutes.delete(
+  "/:workspaceId/templates/:templateId",
+  authenticate,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN"),
+  deleteTemplateController,
 );
 
 export default whatsappRoutes;

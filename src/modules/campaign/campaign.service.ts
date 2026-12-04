@@ -1,9 +1,12 @@
-import { Types, type QueryFilter } from "mongoose";
+import mongoose, { Types, type QueryFilter } from "mongoose";
 
 import { AppError } from "../../utils/app-error.js";
 import WhatsAppAccount from "../whatsapp/whatsapp.model.js";
 import WhatsAppTemplate from "../whatsapp/template.model.js";
 import WhatsAppContact from "../whatsapp/contact.model.js";
+import WhatsAppMessage from "../whatsapp/message.model.js";
+import { resolveOrCreateWorkspaceConversation } from "../whatsapp/whatsapp-contact-resolver.service.js";
+import { broadcastNewMessage } from "../services/whatsapp-message.service.js";
 import Campaign, {
   type CampaignStatus,
   type ICampaign,
@@ -1167,9 +1170,10 @@ export async function dispatchCampaignRecipient({
       throw new Error("Meta API did not return a message ID");
     }
 
+    const sentAt = new Date();
     recipient.status = "SENT";
     recipient.providerMessageId = providerMessageId;
-    recipient.sentAt = new Date();
+    recipient.sentAt = sentAt;
     recipient.errorCode = undefined;
     recipient.errorMessage = undefined;
     await recipient.save();
@@ -1177,6 +1181,61 @@ export async function dispatchCampaignRecipient({
     await Campaign.findByIdAndUpdate(campaignObjectId, {
       $inc: { sentCount: 1 },
     });
+
+    // Persist outbound campaign message to Inbox conversation & broadcast via Socket.IO
+    const canPersistToInbox =
+      mongoose.connection?.readyState === 1 ||
+      (WhatsAppMessage as unknown as { create: unknown }).create !==
+        mongoose.Model.create;
+
+    if (canPersistToInbox) {
+      try {
+        const conversation = await resolveOrCreateWorkspaceConversation({
+          workspaceId: workspaceObjectId,
+          whatsappAccountId: account._id,
+          contactId: contact._id,
+          isCustomerMessage: false,
+          messageTimestamp: sentAt,
+        });
+
+        const templateParts = [
+          !template.header?.format || template.header.format === "TEXT"
+            ? template.header?.text
+            : undefined,
+          template.body,
+          template.footer,
+        ]
+          .map((part) => (typeof part === "string" ? part.trim() : ""))
+          .filter(Boolean);
+
+        const renderedText =
+          templateParts.join("\n\n") || `Template: ${template.name}`;
+
+        const savedMessage = await WhatsAppMessage.create({
+          workspaceId: workspaceObjectId,
+          conversationId: conversation._id,
+          contactId: contact._id,
+          whatsappAccountId: account._id,
+          waMessageId: providerMessageId,
+          direction: "OUTBOUND",
+          type: "TEMPLATE",
+          status: "SENT",
+          text: renderedText,
+          templateName: template.name,
+          templateLanguage: template.language,
+          templateComponents: (campaign as any).templateComponents || [],
+          senderId: campaign.createdBy,
+          timestamp: sentAt,
+        });
+
+        broadcastNewMessage(workspaceObjectId, savedMessage);
+      } catch (inboxSyncError) {
+        console.warn(
+          "[Campaign Dispatch] Failed to sync sent message to inbox:",
+          inboxSyncError,
+        );
+      }
+    }
 
     return {
       success: true,

@@ -4,6 +4,17 @@ import mongoose, { type Types } from "mongoose";
 import Invoice, { type IInvoice } from "./invoice.model.js";
 import Payment, { type IPayment } from "./payment.model.js";
 import Workspace from "../workspace/workspace.model.js";
+import User from "../auth/user.model.js";
+import Subscription from "./subscription.model.js";
+import {
+  BILLING_CYCLE,
+  BILLING_PLANS,
+  CURRENCY,
+  type InvoiceStatus,
+  type PaymentMethod,
+  type PlanCode,
+} from "./billing.config.js";
+import { AppError } from "../../utils/app-error.js";
 import { sendEmail } from "../../services/mail.service.js";
 import { adminSecurityAuditService } from "../admin-auth/admin-security-audit.service.js";
 import type { ResendInvoiceEmailInput } from "./invoice-email.validation.js";
@@ -343,11 +354,17 @@ export function renderInvoicePdfLayout(
     .roundedRect(sealX, sealY, sealWidth, 90, 4)
     .stroke();
 
+  const sealTitle = isPaid
+    ? "✔ OFFICIALLY VALIDATED & DIGITALLY VERIFIED"
+    : invoice.status === "PENDING"
+      ? "PENDING PAYMENT — PROFORMA INVOICE"
+      : "VOIDED / CANCELLED INVOICE";
+
   doc
     .font("Helvetica-Bold")
     .fontSize(8.5)
-    .fillColor("#059669")
-    .text("✔ OFFICIALLY VALIDATED & DIGITALLY VERIFIED", sealX + 12, sealY + 10);
+    .fillColor(isPaid ? "#059669" : invoice.status === "PENDING" ? "#D97706" : "#DC2626")
+    .text(sealTitle, sealX + 12, sealY + 10);
 
   doc
     .font("Helvetica")
@@ -406,7 +423,7 @@ export async function getInvoiceWithDetails(
 }
 
 /**
- * Stream invoice PDF directly to Express response
+ * Stream invoice PDF directly to Express response (Admin)
  */
 export async function streamInvoicePdf(invoiceId: string, res: Response): Promise<void> {
   const { invoice, payment } = await getInvoiceWithDetails(invoiceId);
@@ -426,6 +443,140 @@ export async function streamInvoicePdf(invoiceId: string, res: Response): Promis
   doc.pipe(res);
 
   renderInvoicePdfLayout(doc, invoice, payment);
+
+  doc.end();
+}
+
+/**
+ * Resolve a workspace-scoped invoice (persisted Invoice, pending Payment, or active/trial summary)
+ * and stream its PDF as a downloadable attachment.
+ */
+export async function streamWorkspaceInvoicePdf(
+  workspaceId: string,
+  invoiceIdOrNumber: string,
+  userId: string,
+  res: Response,
+): Promise<void> {
+  const target = invoiceIdOrNumber.trim();
+  if (!target) {
+    throw new AppError("Invoice identifier is required.", 400);
+  }
+
+  const invoiceQuery: Record<string, unknown> = { workspaceId };
+  if (mongoose.Types.ObjectId.isValid(target)) {
+    invoiceQuery.$or = [{ _id: target }, { invoiceNumber: target }];
+  } else {
+    invoiceQuery.invoiceNumber = target;
+  }
+
+  let invoiceDoc: IInvoice | null = await Invoice.findOne(invoiceQuery);
+  let paymentDoc: IPayment | null = null;
+
+  if (invoiceDoc) {
+    if (invoiceDoc.paymentId) {
+      paymentDoc = await Payment.findById(invoiceDoc.paymentId);
+    }
+  } else {
+    const paymentQuery: Record<string, unknown> = { workspaceId };
+    if (mongoose.Types.ObjectId.isValid(target)) {
+      paymentQuery.$or = [{ _id: target }, { invoiceNumber: target }];
+    } else {
+      paymentQuery.invoiceNumber = target;
+    }
+
+    paymentDoc = await Payment.findOne(paymentQuery).sort({ createdAt: -1 });
+    const isSyntheticActiveInvoice = /^INV-\d{6}-ACTIVE$/i.test(target);
+
+    if (!paymentDoc && !isSyntheticActiveInvoice) {
+      throw new AppError("Invoice not found in this workspace.", 404);
+    }
+
+    const [workspace, user, subscription] = await Promise.all([
+      Workspace.findById(workspaceId).lean(),
+      User.findById(paymentDoc?.initiatedBy || userId).lean(),
+      Subscription.findOne({ workspaceId }).lean(),
+    ]);
+
+    if (!workspace) {
+      throw new AppError("Workspace not found.", 404);
+    }
+
+    const now = new Date();
+    const rawPlanCode = (
+      paymentDoc?.planCode ||
+      subscription?.planCode ||
+      (user?.subscriptionStatus === "active" ? "BUSINESS_PRO" : "STARTER")
+    ).toUpperCase() as PlanCode;
+    const planDef = BILLING_PLANS[rawPlanCode] || BILLING_PLANS.STARTER;
+
+    const status: InvoiceStatus = paymentDoc
+      ? paymentDoc.status === "COMPLETED"
+        ? "PAID"
+        : paymentDoc.status === "FAILED" || paymentDoc.status === "CANCELLED"
+          ? "VOID"
+          : "PENDING"
+      : subscription?.status === "ACTIVE" || user?.isPaid
+        ? "PAID"
+        : "PENDING";
+
+    const periodStart =
+      subscription?.currentPeriodStart ||
+      paymentDoc?.completedAt ||
+      user?.trialStartDate ||
+      paymentDoc?.createdAt ||
+      now;
+    const periodEnd =
+      subscription?.currentPeriodEnd ||
+      user?.trialEndDate ||
+      new Date(new Date(periodStart).getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    const safeObjectId =
+      paymentDoc?._id ||
+      subscription?._id ||
+      new mongoose.Types.ObjectId();
+
+    invoiceDoc = {
+      _id: safeObjectId,
+      invoiceNumber: paymentDoc?.invoiceNumber || target,
+      workspaceId: workspace._id,
+      paymentId: safeObjectId,
+      issuedTo: {
+        userId: user?._id || new mongoose.Types.ObjectId(userId),
+        userName: user?.name || user?.displayName || "Workspace Member",
+        userEmail: user?.email || "customer@vexchat.app",
+        workspaceName: workspace.name || "VexChat Workspace",
+      },
+      planCode: planDef.code,
+      planName: paymentDoc?.planName || subscription?.planName || planDef.name,
+      billingCycle: BILLING_CYCLE,
+      periodCoveredStart: new Date(periodStart),
+      periodCoveredEnd: new Date(periodEnd),
+      amount: paymentDoc?.amount ?? subscription?.price ?? planDef.priceBdt,
+      currency: paymentDoc?.currency || CURRENCY,
+      status,
+      paymentMethod: (paymentDoc?.paymentMethod || "ZINIPAY") as PaymentMethod,
+      paidAt: paymentDoc?.completedAt,
+      createdAt: paymentDoc?.createdAt || now,
+      updatedAt: paymentDoc?.updatedAt || now,
+    } as unknown as IInvoice;
+  }
+
+  const safeFileName = `Invoice-${invoiceDoc.invoiceNumber.replace(/[^A-Za-z0-9._-]/g, "_")}.pdf`;
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${safeFileName}"`,
+  );
+
+  const doc = new PDFDocConstructor({ margin: 40, size: "A4" });
+
+  res.on("close", () => {
+    doc.destroy();
+  });
+
+  doc.pipe(res);
+
+  renderInvoicePdfLayout(doc, invoiceDoc, paymentDoc);
 
   doc.end();
 }

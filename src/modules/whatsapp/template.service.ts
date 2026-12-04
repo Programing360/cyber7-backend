@@ -1,4 +1,5 @@
 import { Types } from "mongoose";
+import { z } from "zod";
 import { AppError } from "../../utils/app-error.js";
 import { decrypt } from "../../utils/encryption.js";
 import { whatsappConfig } from "../config/whatsapp.config.js";
@@ -476,4 +477,395 @@ export async function syncWorkspaceTemplates(
     syncedCount: syncedTemplates.length,
     templates: syncedTemplates,
   };
+}
+
+export const createTemplateButtonSchema = z
+  .object({
+    type: z.enum(["QUICK_REPLY", "URL", "PHONE_NUMBER"]),
+    text: z
+      .string()
+      .trim()
+      .min(1, "Button label is required")
+      .max(25, "Button label cannot exceed 25 characters"),
+    url: z.string().trim().url("Button URL must be a valid URL").optional(),
+    phoneNumber: z.string().trim().min(5).max(30).optional(),
+  })
+  .superRefine((btn, ctx) => {
+    if (btn.type === "URL" && !btn.url) {
+      ctx.addIssue({
+        code: "custom",
+        message: "URL is required for URL buttons",
+        path: ["url"],
+      });
+    }
+    if (btn.type === "PHONE_NUMBER" && !btn.phoneNumber) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Phone number is required for Call buttons",
+        path: ["phoneNumber"],
+      });
+    }
+  });
+
+export const createTemplateSchema = z.object({
+  whatsappAccountId: z.string().trim().optional(),
+  name: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^[a-z0-9_]{2,512}$/,
+      "Template name must be 2+ chars using only lowercase letters, numbers, and underscores (_)",
+    ),
+  category: z.enum(["MARKETING", "UTILITY", "AUTHENTICATION"]),
+  language: z.string().trim().min(2, "Language code is required").max(20),
+  headerText: z
+    .string()
+    .trim()
+    .max(60, "Header text cannot exceed 60 characters")
+    .optional(),
+  bodyText: z
+    .string()
+    .trim()
+    .min(1, "Template body is required")
+    .max(1024, "Template body cannot exceed 1024 characters"),
+  bodyExamples: z.array(z.string().trim()).optional(),
+  headerExamples: z.array(z.string().trim()).optional(),
+  footerText: z
+    .string()
+    .trim()
+    .max(60, "Footer text cannot exceed 60 characters")
+    .optional(),
+  buttons: z
+    .array(createTemplateButtonSchema)
+    .max(3, "At most 3 buttons are allowed")
+    .optional(),
+});
+
+export type CreateWorkspaceTemplateInput = z.infer<typeof createTemplateSchema>;
+
+async function resolveAccountAndToken(
+  workspaceObjectId: Types.ObjectId,
+  whatsappAccountId?: string,
+) {
+  const accountQuery: Record<string, unknown> = {
+    workspaceId: workspaceObjectId,
+    status: "CONNECTED",
+  };
+
+  if (whatsappAccountId && Types.ObjectId.isValid(whatsappAccountId)) {
+    accountQuery._id = new Types.ObjectId(whatsappAccountId);
+  }
+
+  const account = await WhatsAppAccount.findOne(accountQuery).select(
+    "+accessTokenEncrypted",
+  );
+
+  if (!account) {
+    throw new AppError(
+      "No connected WhatsApp Business account found in this workspace. Please connect an account first.",
+      400,
+    );
+  }
+
+  let accessToken: string | undefined;
+  if (account.accessTokenEncrypted) {
+    try {
+      accessToken = decrypt(account.accessTokenEncrypted);
+    } catch {
+      accessToken = undefined;
+    }
+  }
+
+  if (!accessToken) {
+    accessToken = whatsappConfig.systemUserAccessToken;
+  }
+
+  if (!accessToken) {
+    throw new AppError(
+      "WhatsApp access token is missing. Please reconnect your WhatsApp Business account.",
+      400,
+    );
+  }
+
+  return { account, accessToken };
+}
+
+export async function createWorkspaceTemplate({
+  workspaceId,
+  input,
+}: {
+  workspaceId: string;
+  input: CreateWorkspaceTemplateInput;
+}): Promise<IWhatsAppTemplate> {
+  if (!Types.ObjectId.isValid(workspaceId)) {
+    throw new AppError("A valid workspace ID is required", 400);
+  }
+
+  const targetWorkspaceId = new Types.ObjectId(workspaceId);
+  const { account, accessToken } = await resolveAccountAndToken(
+    targetWorkspaceId,
+    input.whatsappAccountId,
+  );
+
+  const savedComponents: IWhatsAppTemplateComponent[] = [];
+  const cleanHeader = input.headerText?.trim();
+  if (cleanHeader) {
+    const headerVars = extractVariables(cleanHeader);
+    const headerComp: IWhatsAppTemplateComponent = {
+      type: "HEADER",
+      format: "TEXT",
+      text: cleanHeader,
+    };
+    if (headerVars.length > 0) {
+      headerComp.example = {
+        header_text: headerVars.map(
+          (_, idx) => input.headerExamples?.[idx]?.trim() || `Sample ${idx + 1}`,
+        ),
+      };
+    }
+    savedComponents.push(headerComp);
+  }
+
+  const cleanBody = input.bodyText.trim();
+  const bodyVars = extractVariables(cleanBody);
+  const bodyComp: IWhatsAppTemplateComponent = {
+    type: "BODY",
+    text: cleanBody,
+  };
+  if (bodyVars.length > 0) {
+    bodyComp.example = {
+      body_text: [
+        bodyVars.map(
+          (_, idx) => input.bodyExamples?.[idx]?.trim() || `Sample ${idx + 1}`,
+        ),
+      ],
+    };
+  }
+  savedComponents.push(bodyComp);
+
+  const cleanFooter = input.footerText?.trim();
+  if (cleanFooter) {
+    savedComponents.push({
+      type: "FOOTER",
+      text: cleanFooter,
+    });
+  }
+
+  const buttons = input.buttons ?? [];
+  if (buttons.length > 0) {
+    savedComponents.push({
+      type: "BUTTONS",
+      buttons: buttons.map((btn) => {
+        if (btn.type === "URL") {
+          return { type: "URL", text: btn.text, url: btn.url };
+        }
+        if (btn.type === "PHONE_NUMBER") {
+          return {
+            type: "PHONE_NUMBER",
+            text: btn.text,
+            phoneNumber: btn.phoneNumber,
+          };
+        }
+        return { type: "QUICK_REPLY", text: btn.text };
+      }),
+    });
+  }
+
+  const metaComponents = savedComponents.map((comp) => {
+    if (comp.type !== "BUTTONS" || !comp.buttons) {
+      return comp;
+    }
+    return {
+      type: "BUTTONS",
+      buttons: comp.buttons.map((btn) =>
+        btn.type === "PHONE_NUMBER"
+          ? {
+              type: "PHONE_NUMBER",
+              text: btn.text,
+              phone_number: btn.phoneNumber,
+            }
+          : btn,
+      ),
+    };
+  });
+
+  const endpoint = `${whatsappConfig.graphApiBaseUrl}/${account.businessAccountId}/message_templates`;
+
+  let response: globalThis.Response;
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: input.name,
+        category: input.category,
+        language: input.language,
+        components: metaComponents,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Network error";
+    throw new AppError(`Failed to reach Meta Graph API: ${msg}`, 502);
+  }
+
+  const data = (await response.json().catch(() => null)) as {
+    id?: string;
+    status?: string;
+    category?: string;
+    error?: {
+      message?: string;
+      error_user_msg?: string;
+      error_user_title?: string;
+      code?: number;
+    };
+  } | null;
+
+  if (!response.ok || !data?.id) {
+    console.error("[Meta Template Create Error]:", data?.error || data);
+    if (data?.error?.code === 190) {
+      throw new AppError(
+        "WhatsApp access token is invalid or expired. Please re-authenticate your WhatsApp account.",
+        401,
+      );
+    }
+    const metaErrMsg =
+      data?.error?.error_user_msg ||
+      data?.error?.message ||
+      "Failed to create template on Meta WhatsApp Business API.";
+    throw new AppError(metaErrMsg, response.status >= 400 && response.status < 500 ? 400 : 502);
+  }
+
+  const validStatuses = new Set([
+    "APPROVED",
+    "PENDING",
+    "REJECTED",
+    "PAUSED",
+    "DISABLED",
+    "IN_APPEAL",
+    "DELETED",
+    "DRAFT",
+  ]);
+  const rawStatus = (data.status || "PENDING").toUpperCase();
+  const normalizedStatus = (validStatuses.has(rawStatus)
+    ? rawStatus
+    : "PENDING") as MetaTemplateStatus;
+
+  const saved = await WhatsAppTemplate.findOneAndUpdate(
+    {
+      workspaceId: targetWorkspaceId,
+      metaTemplateId: data.id,
+    },
+    {
+      $set: {
+        whatsappAccountId: account._id,
+        name: input.name,
+        category: (data.category?.toUpperCase() as MetaTemplateCategory) || input.category,
+        language: input.language,
+        status: normalizedStatus,
+        header: cleanHeader ? { format: "TEXT", text: cleanHeader } : undefined,
+        body: cleanBody,
+        footer: cleanFooter || "",
+        buttons: buttons.map((b) => ({
+          type: b.type,
+          text: b.text,
+          url: b.url,
+          phoneNumber: b.phoneNumber,
+        })),
+        variables: bodyVars,
+        components: savedComponents,
+        syncedAt: new Date(),
+      },
+    },
+    {
+      upsert: true,
+      returnDocument: "after",
+      setDefaultsOnInsert: true,
+    },
+  );
+
+  if (!saved) {
+    throw new AppError("Failed to persist created template", 500);
+  }
+
+  return saved;
+}
+
+export async function deleteWorkspaceTemplate({
+  workspaceId,
+  templateId,
+}: {
+  workspaceId: string;
+  templateId: string;
+}): Promise<{ deletedId: string }> {
+  if (!Types.ObjectId.isValid(workspaceId)) {
+    throw new AppError("A valid workspace ID is required", 400);
+  }
+
+  const targetWorkspaceId = new Types.ObjectId(workspaceId);
+  const query: Record<string, unknown> = { workspaceId: targetWorkspaceId };
+  if (Types.ObjectId.isValid(templateId)) {
+    query._id = new Types.ObjectId(templateId);
+  } else {
+    query.metaTemplateId = templateId;
+  }
+
+  const template = await WhatsAppTemplate.findOne(query);
+  if (!template) {
+    throw new AppError("Template not found", 404);
+  }
+
+  const { account, accessToken } = await resolveAccountAndToken(
+    targetWorkspaceId,
+    template.whatsappAccountId?.toString(),
+  );
+
+  const deleteUrl = new URL(
+    `${whatsappConfig.graphApiBaseUrl}/${account.businessAccountId}/message_templates`,
+  );
+  deleteUrl.searchParams.set("name", template.name);
+  if (template.metaTemplateId) {
+    deleteUrl.searchParams.set("hsm_id", template.metaTemplateId);
+  }
+
+  try {
+    const response = await fetch(deleteUrl.toString(), {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!response.ok) {
+      const errData = (await response.json().catch(() => null)) as {
+        error?: { message?: string; error_user_msg?: string; code?: number };
+      } | null;
+
+      // Ignore "template not found on Meta" (error code 100 / subcode) and still clean up locally
+      if (errData?.error?.code !== 100) {
+        throw new AppError(
+          errData?.error?.error_user_msg ||
+            errData?.error?.message ||
+            "Failed to delete template on Meta.",
+          502,
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    const msg = err instanceof Error ? err.message : "Network error";
+    throw new AppError(`Failed to reach Meta Graph API: ${msg}`, 502);
+  }
+
+  template.status = "DELETED";
+  template.syncedAt = new Date();
+  await template.save();
+
+  return { deletedId: template._id.toString() };
 }

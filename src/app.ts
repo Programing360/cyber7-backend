@@ -45,6 +45,8 @@ import {
   listTemplatesController,
   getTemplateByIdController,
   syncTemplatesController,
+  createTemplateController,
+  deleteTemplateController,
 } from "./modules/whatsapp/template.controller.js";
 import { authenticate } from "./middlewares/authenticate.js";
 import { requireWorkspaceMembership } from "./middlewares/require-workspace-membership.js";
@@ -101,6 +103,7 @@ const corsOptions: cors.CorsOptions = {
     "x-admin-session-token",
     "x-vercel-protection-bypass",
   ],
+  exposedHeaders: ["Content-Disposition"],
 };
 
 app.use(cors(corsOptions));
@@ -203,6 +206,14 @@ app.get(
   listTemplatesController,
 );
 app.post(
+  "/api/workspaces/:workspaceId/whatsapp/templates",
+  authenticate,
+  requireActiveSubscription,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN"),
+  createTemplateController,
+);
+app.post(
   "/api/workspaces/:workspaceId/whatsapp/templates/sync",
   authenticate,
   requireActiveSubscription,
@@ -217,6 +228,14 @@ app.get(
   requireWorkspaceMembership,
   requireRole("OWNER", "ADMIN", "AGENT"),
   getTemplateByIdController,
+);
+app.delete(
+  "/api/workspaces/:workspaceId/whatsapp/templates/:templateId",
+  authenticate,
+  requireActiveSubscription,
+  requireWorkspaceMembership,
+  requireRole("OWNER", "ADMIN"),
+  deleteTemplateController,
 );
 
 // Register router with workspace prefix

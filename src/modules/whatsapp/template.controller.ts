@@ -1,6 +1,10 @@
 import type { Response, NextFunction } from "express";
 import type { WorkspaceRequest } from "../../middlewares/require-workspace-membership.js";
+import { AppError } from "../../utils/app-error.js";
 import {
+  createTemplateSchema,
+  createWorkspaceTemplate,
+  deleteWorkspaceTemplate,
   listWorkspaceTemplates,
   getWorkspaceTemplateById,
   syncWorkspaceTemplates,
@@ -74,6 +78,61 @@ export const syncTemplatesController = async (
     res.status(200).json({
       success: true,
       message: `Successfully synced ${result.syncedCount} templates from Meta`,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createTemplateController = async (
+  req: WorkspaceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const workspaceId = req.params.workspaceId as string;
+    const parsed = createTemplateSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message || "Invalid template payload",
+        400,
+      );
+    }
+
+    const template = await createWorkspaceTemplate({
+      workspaceId,
+      input: parsed.data,
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Template "${template.name}" submitted to Meta (${template.status})`,
+      data: { template },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteTemplateController = async (
+  req: WorkspaceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const workspaceId = req.params.workspaceId as string;
+    const templateId = req.params.templateId as string;
+
+    const result = await deleteWorkspaceTemplate({
+      workspaceId,
+      templateId,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Template deleted successfully",
       data: result,
     });
   } catch (error) {
