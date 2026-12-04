@@ -637,14 +637,13 @@ export const initCallSocket = (io: CallSocketServer): void => {
 
         const call = await CallLog.findOneAndUpdate(
           callQuery,
-          // {
-          //   $set: {
-          //     status: "ASSIGNING",
-          //     assignedTo: new mongoose.Types.ObjectId(userId),
-          //     assignedAt: now,
-          //     answeredAt: now,
-          //   },
-          // },
+          {
+            $set: {
+              status: "ASSIGNING",
+              assignedTo: new mongoose.Types.ObjectId(userId),
+              assignedAt: now,
+            },
+          },
           {
             new: true,
             runValidators: true,
@@ -750,27 +749,42 @@ export const initCallSocket = (io: CallSocketServer): void => {
           ack?.(error);
           return;
         }
+        const answeredAt = new Date();
         await CallLog.updateOne(
           {
             _id: call._id,
             workspaceId: call.workspaceId,
+            status: { $in: ["RINGING", "ASSIGNING", "CONNECTED"] },
           },
           {
             $set: {
-              status: "RINGING",
+              status: "CONNECTED",
               assignedTo: new mongoose.Types.ObjectId(userId),
-              assignedAt: call.assignedAt || new Date(),
-            },
-            $unset: {
-              answeredAt: 1,
+              assignedAt: call.assignedAt || answeredAt,
+              answeredAt,
             },
           },
         );
+
+        const acceptedPayload = {
+          workspaceId: data.workspaceId,
+          callId: targetCallId,
+          assignedTo,
+        };
+
+        // Notify the answering agent immediately that the incoming call is connected
+        authenticatedSocket.emit("call-accepted", acceptedPayload);
+        authenticatedSocket.emit("call:connected" as any, acceptedPayload);
 
         ack?.(null, { accepted: true });
 
         // অন্য সব এজেন্টদের রিং বন্ধ করতে জানানো
         socket.to(data.workspaceId).emit("call-taken", {
+          workspaceId: data.workspaceId,
+          callId: targetCallId,
+          assignedTo,
+        });
+        socket.to(`workspace_${data.workspaceId}`).emit("call-taken", {
           workspaceId: data.workspaceId,
           callId: targetCallId,
           assignedTo,

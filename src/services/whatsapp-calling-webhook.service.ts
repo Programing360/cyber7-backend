@@ -188,9 +188,38 @@ export async function acceptMetaCallWithSdp(
     return false;
   }
 
+  const endpoint = `https://graph.facebook.com/v21.0/${phoneNumberId}/calls`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  };
+
+  // Meta WhatsApp Calling API recommends/requires pre_accept before accept for user-initiated calls.
+  try {
+    await axios.post(
+      endpoint,
+      {
+        messaging_product: "whatsapp",
+        call_id: callId,
+        action: "pre_accept",
+        session: {
+          sdp_type: "answer",
+          sdp: sdpAnswer,
+        },
+      },
+      { headers },
+    );
+    logEvent("Meta call pre_accepted successfully via Graph API", { callId });
+  } catch (preAcceptError: any) {
+    console.warn(
+      "[Calling Webhook] Meta pre_accept notice (continuing to accept):",
+      preAcceptError.response?.data || preAcceptError.message,
+    );
+  }
+
   try {
     const response = await axios.post(
-      `https://graph.facebook.com/v21.0/${phoneNumberId}/calls`,
+      endpoint,
       {
         messaging_product: "whatsapp",
         call_id: callId,
@@ -200,12 +229,7 @@ export async function acceptMetaCallWithSdp(
           sdp: sdpAnswer,
         },
       },
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-      },
+      { headers },
     );
 
     logEvent("Meta call accepted successfully via Graph API", { callId });
@@ -917,7 +941,9 @@ async function processCallAcceptedEvent(
           assignedTo,
         };
         io.to(`user_${assignedTo}`).emit("call-accepted", acceptedData);
+        io.to(`user_${assignedTo}`).emit("call:accepted" as any, acceptedData);
         io.to(`user_${assignedTo}`).emit("call:connected" as any, acceptedData);
+        io.to(`user_${assignedTo}`).emit("call-connected" as any, acceptedData);
       }
     } else {
       // Incoming call accepted on mobile device!
@@ -1010,7 +1036,7 @@ async function processTerminateEvent(
     providerCallId: callId,
   })
     .select(
-      "phoneNumber callerName startedAt status phoneNumberId ringingUserIds assignedTo",
+      "phoneNumber callerName startedAt answeredAt status phoneNumberId ringingUserIds assignedTo",
     )
     .lean();
 
@@ -1375,7 +1401,9 @@ async function processCallStatus(
             assignedTo,
           };
           io.to(`user_${assignedTo}`).emit("call-accepted", acceptedData);
+          io.to(`user_${assignedTo}`).emit("call:accepted" as any, acceptedData);
           io.to(`user_${assignedTo}`).emit("call:connected" as any, acceptedData);
+          io.to(`user_${assignedTo}`).emit("call-connected" as any, acceptedData);
         }
       } else {
         // Incoming call answered on mobile device!
